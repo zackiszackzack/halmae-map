@@ -1,0 +1,21 @@
+name = "halmae-comments"
+main = "src/index.js"
+compatibility_date = "2026-08-01"
+workers_dev = true
+
+# 20분마다: 하루 1번(오후 3시 이후) 새 댓글 확인 + 검수 대기 초안이 모자라면 보충
+[triggers]
+crons = ["*/20 * * * *"]
+
+[vars]
+DAYS = "60"
+SCAN_HOUR_KST = "15"
+CLAUDE_MODEL = "claude-sonnet-5-5"
+ALLOWED_ORIGINS = "https://zackiszackzack.github.io"
+REVIEW_URL = "https://zackiszackzack.github.io/halmae-map/comments/"
+
+# database_id는 배포 워크플로가 채운다
+[[d1_databases]]
+binding = "DB"
+database_name = "halmae-comments"
+database_id = "__D1_ID__"

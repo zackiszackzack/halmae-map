@@ -1,0 +1,64 @@
+name: 댓글 도우미 서버 배포
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ["comments-worker/**", ".github/workflows/comments-worker.yml"]
+
+concurrency: comments-worker
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: comments-worker
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      WR: npx -y wrangler@4
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: 비밀값 확인
+        id: check
+        run: |
+          if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; then
+            echo "::notice::CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID 비밀값이 아직 없어서 배포를 건너뛰어요."
+            echo "ready=no" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=yes" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: D1 데이터베이스 준비
+        if: steps.check.outputs.ready == 'yes'
+        run: |
+          find_id() { $WR d1 list --json | jq -r '.[] | select(.name=="halmae-comments") | .uuid' | head -1; }
+          ID=$(find_id)
+          if [ -z "$ID" ]; then $WR d1 create halmae-comments < /dev/null; ID=$(find_id); fi
+          if [ -z "$ID" ]; then echo "::error::D1 데이터베이스를 만들지 못했어요. API 토큰에 D1 편집 권한이 있는지 확인해 주세요."; exit 1; fi
+          sed -i "s/__D1_ID__/$ID/" wrangler.toml
+
+      - name: 서버 배포
+        if: steps.check.outputs.ready == 'yes'
+        run: |
+          $WR deploy 2>&1 | tee deploy.log
+          URL=$(grep -o 'https://[^ ]*workers\.dev' deploy.log | head -1)
+          echo "서버 주소: $URL" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: 비밀값 넣기
+        if: steps.check.outputs.ready == 'yes'
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+          REVIEW_KEYS: ${{ secrets.REVIEW_KEYS }}
+        run: |
+          jq -n --arg a "$ANTHROPIC_API_KEY" --arg b "$GOOGLE_CLIENT_ID" --arg c "$GOOGLE_CLIENT_SECRET" --arg d "$REVIEW_KEYS" \
+            '{ANTHROPIC_API_KEY:$a, GOOGLE_CLIENT_ID:$b, GOOGLE_CLIENT_SECRET:$c, REVIEW_KEYS:$d} | with_entries(select(.value != ""))' > "$RUNNER_TEMP/s.json"
+          if [ "$(jq 'length' "$RUNNER_TEMP/s.json")" -gt 0 ]; then $WR secret bulk "$RUNNER_TEMP/s.json"; fi
+          rm -f "$RUNNER_TEMP/s.json"

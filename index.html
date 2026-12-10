@@ -167,6 +167,8 @@ aside{width:340px;flex:none;border-left:1px solid var(--line);background:var(--p
   <header>
     <h1>할매식당 섭외 지도</h1>
     <span class="meta" id="meta"></span>
+    <a id="cmtlink" href="comments/" hidden style="font-size:13px;text-decoration:none;color:var(--accent-ink);border:1px solid var(--line);border-radius:999px;padding:5px 11px;white-space:nowrap">댓글 검수</a>
+    <script>try{if(localStorage.getItem("hm-cmt-key"))document.getElementById("cmtlink").hidden=false}catch(e){}</script>
     <div class="search"><input id="q" type="search" autocomplete="off" placeholder="동네·가게 검색 (예: 창신, 종로구, 할머니)" aria-label="동네 또는 가게 검색" aria-controls="sugg"><ul class="sugg" id="sugg" role="listbox" hidden></ul></div>
   </header>
   <div class="filters" role="toolbar" aria-label="필터">
