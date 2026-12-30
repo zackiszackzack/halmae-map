@@ -28,6 +28,9 @@ COUNTER = re.compile(r"(아드님|아들|따님|딸|며느리|자녀|사위|조�
 STORY = re.compile(r"(눈물|사연|남편|먼저 떠|홀로|평생|[4-9]0\s?년(?:째| 넘| 동안| 전통| 가까이)|반세기|새벽\s?\d시|직접 (?:빚|만드|뽑|담그|키우)|손으로 (?:빚|밀)|정성|가마솥|장작|연탄|맷돌|손칼국수|한 그릇에 [\d,]+원|[2-6],?000원)")
 
 
+FAILS = []  # 끝내 실패한 네이버 호출(한도 초과·차단 등). 0이 아니면 결과가 덜 모인 것
+
+
 def naver(kind, q, start=1, n=100):
     u = f"https://naverapihub.apigw.ntruss.com/search/v1/{kind}?" + urllib.parse.urlencode({"query": q, "display": n, "start": start, "sort": "sim"})
     h = {"X-NCP-APIGW-API-KEY-ID": os.environ["NAVER_ID"], "X-NCP-APIGW-API-KEY": os.environ["NAVER_SECRET"]}
@@ -37,9 +40,11 @@ def naver(kind, q, start=1, n=100):
         except urllib.error.HTTPError as e:
             if e.code == 429:
                 time.sleep(2 + 2 * t); continue
+            FAILS.append(f"{e.code} {q}")
             return []
         except Exception:
             time.sleep(1)
+    FAILS.append(f"재시도 실패 {q}")
     return []
 
 
@@ -85,7 +90,7 @@ def cmd_search(a):
     led = [(norm(r[0]), r[8], r[9], r[5]) for r in ledger]
     region = a.region
     queries = [f"{region} {k}" for k in KEYWORDS]
-    jobs = [(kind, q, 1 + 100 * p) for q in queries for kind in ("blog", "cafearticle") for p in range(a.pages)]
+    jobs = [(kind, q, 1 + 100 * p) for q in queries for kind in (("blog",) if a.no_cafe else ("blog", "cafearticle")) for p in range(a.pages)]
     items = {}
     calls = 0
     with ThreadPoolExecutor(6) as ex:
@@ -101,11 +106,16 @@ def cmd_search(a):
                 items[link] = dict(kind=kind, link=link, title=clean(it.get("title")), snip=clean(it.get("description")),
                                    date=it.get("postdate") or "", q=q)
     print(f"naver calls {calls}, evidence snippets {len(items)}", file=sys.stderr)
-    blogs = [x for x in items.values() if x["kind"] == "blog"][: a.max_posts]
+    blogs = [x for x in items.values() if x["kind"] == "blog"]
+    posts_cut = max(0, len(blogs) - a.max_posts) if a.max_posts else 0
+    if posts_cut:
+        blogs = blogs[: a.max_posts]
     with ThreadPoolExecutor(8) as ex:
         posts = list(ex.map(lambda x: (x, fetch_post(x["link"])), blogs))
     cand = {}
     keys = [re.sub(r"(특별시|광역시|특별자치시|특별자치도|도|시|군|구)$", "", w) or w for w in region.split()]
+    # '경남 고성'처럼 도 약칭이 붙은 지역은 블로그 지도 주소의 정식 이름('경상남도')도 같은 것으로 본다
+    full = {"경남": "경상남", "경북": "경상북", "전남": "전라남", "전북": "전라북", "충남": "충청남", "충북": "충청북"}
     for x, p in posts:
         if not p or not p["places"]:
             continue
@@ -115,7 +125,7 @@ def cmd_search(a):
             continue
         multi = len({pl["name"] for pl in p["places"]}) > 1
         for pl in p["places"]:
-            if not all(k in pl["address"] for k in keys):
+            if not all(k in pl["address"] or full.get(k, k) in pl["address"] for k in keys):
                 continue
             if NONFOOD.search(pl["name"]):
                 continue
@@ -140,8 +150,13 @@ def cmd_search(a):
     # cafe items: no body access, keep snippet as weak lead
     leads = [x for x in items.values() if x["kind"] == "cafearticle"][:40]
     out = sorted(cand.values(), key=lambda c: (-len(c["posts"]), -max(int(p["date"] or 0) for p in c["posts"])))
-    json.dump(dict(region=region, naver_calls=calls, candidates=out[: a.max_cand], cafe_leads=leads), open(a.out, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
-    print(f"candidates {len(out)} (kept {min(len(out), a.max_cand)}), cafe leads {len(leads)}", file=sys.stderr)
+    total = len(out)
+    kept = out[: a.max_cand] if a.max_cand else out
+    json.dump(dict(region=region, naver_calls=calls, naver_fails=len(FAILS), total=total, dropped=total - len(kept), posts_cut=posts_cut,
+                   candidates=kept, cafe_leads=leads), open(a.out, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
+    print(f"candidates {total} (kept {len(kept)}), cafe leads {len(leads)}", file=sys.stderr)
+    if total > len(kept) or posts_cut or FAILS:
+        print(f"주의: 잘린 후보 {total - len(kept)}곳, 안 읽은 글 {posts_cut}개, 실패한 네이버 호출 {len(FAILS)}번 — 보고에 적을 것", file=sys.stderr)
 
 
 SHORT = {"서울특별시": "서울", "경기도": "경기", "인천광역시": "인천", "부산광역시": "부산", "대구광역시": "대구", "광주광역시": "광주", "대전광역시": "대전",
@@ -207,7 +222,9 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     sp = ap.add_subparsers(dest="cmd", required=True)
     s = sp.add_parser("search"); s.add_argument("--region", required=True); s.add_argument("--ledger"); s.add_argument("--out", required=True)
-    s.add_argument("--pages", type=int, default=3); s.add_argument("--max-posts", type=int, default=600); s.add_argument("--max-cand", type=int, default=80)
+    s.add_argument("--pages", type=int, default=3); s.add_argument("--max-posts", type=int, default=0, help="읽을 블로그 글 수 한도(0 = 한도 없음)")
+    s.add_argument("--max-cand", type=int, default=0, help="저장할 후보 수 한도(0 = 한도 없음)")
+    s.add_argument("--no-cafe", action="store_true", help="카페 글 검색을 빼서 호출 수를 절반으로")
     e = sp.add_parser("enrich"); e.add_argument("file"); e.add_argument("--out", required=True)
     a = ap.parse_args()
     cmd_search(a) if a.cmd == "search" else cmd_enrich(a)
